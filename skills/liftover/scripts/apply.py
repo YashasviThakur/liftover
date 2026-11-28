@@ -359,6 +359,7 @@ def main():
     if not acts:
         print(f"nothing to do: Flagsmith project {a.project} already matches the plan")
         return
+    a.execute = a.execute or bool(a.confirm_production)  # a confirmation token means: execute
     if not a.execute:
         print(f"{len(acts)} changes to Flagsmith project {a.project} ({len(prod_lines)} in production)")
         for _, is_prod, text, _ in acts:

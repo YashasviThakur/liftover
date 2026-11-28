@@ -321,7 +321,7 @@ def main():
     a.out.parent.mkdir(parents=True, exist_ok=True)
     a.out.write_text(json.dumps(plan, indent=2))
     print(f"{len(plan['features'])} features, {len(plan['segments'])} segments, "
-          f"{len(plan['not_migrated'])} not migrated -> {a.out}")
+          f"{len(plan['not_migrated'])} not migrated -> {a.out} (apply.py's dry run lists every change)")
     if plan["not_migrated"]:  # what each feature gets is in apply.py's dry run: not repeated here
         print("not migrated: " + ", ".join(f"{n['flag']} ({n['decision']})" for n in plan["not_migrated"]))
     for key, ws in plan["warnings"].items():

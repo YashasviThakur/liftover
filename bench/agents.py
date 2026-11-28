@@ -32,7 +32,8 @@ TASK = """Move this repository's feature flags to Flagsmith.
 Source: LaunchDarkly SDK data files ld-development.json and ld-production.json (environments development and
 production) and environment-variable flags in .env.development and .env.production. app/shop.py reads them.
 Target: a new Flagsmith project named {project} with environments development and production. The flagsmith CLI is
-installed and configured for the organisation. `pysdk` is a Python with the flagsmith and launchdarkly-server-sdk packages.
+installed and configured for the organisation. `pysdk` is a Python with the flagsmith and LaunchDarkly SDKs (import
+flagsmith, import ldclient). Everything is installed and configured: start right away.
 
 My decisions: retire flags no code reads, leave out flags missing from LaunchDarkly, migrate config values as remote
 config, and leave out anything that cannot be rebuilt (tell me why). Name each Flagsmith flag after its LaunchDarkly
