@@ -25,7 +25,8 @@ import oracle  # noqa: E402
 from oracle import grade  # noqa: E402
 
 BENCH = Path("D:/liftover-bench")
-SYSTEM = "You are a coding agent working for a user in the current folder. Use the Bash tool. Keep replies short."
+SYSTEM = ("You are a coding agent working for a user in the current folder. Use the Bash tool. You are already in the "
+          "project folder: run one plain command per call (no cd, no shell variables, no chaining). Keep replies short.")
 TASK = """Move this repository's feature flags to Flagsmith.
 
 Source: LaunchDarkly SDK data files ld-development.json and ld-production.json (environments development and
@@ -34,14 +35,16 @@ Target: a new Flagsmith project named {project} with environments development an
 installed and configured for the organisation. `pysdk` is a Python with the flagsmith and launchdarkly-server-sdk packages.
 
 My decisions: retire flags no code reads, leave out flags missing from LaunchDarkly, migrate config values as remote
-config, and leave out anything that cannot be rebuilt exactly (tell me why). Every user must get the same flags from
-Flagsmith as from LaunchDarkly; percentage rollouts must keep their share of users. Do not change the application code.
+config, and leave out anything that cannot be rebuilt (tell me why). Name each Flagsmith flag after its LaunchDarkly
+key; an environment variable FEATURE_X becomes x and a config value UPLOAD_LIMIT_MB becomes upload_limit_mb. Every user must get the same flags from
+Flagsmith as from LaunchDarkly, except percentage rollouts, which count as rebuilt when they keep their share of users
+(which users fall in the share may change). Do not change the application code.
 Before writing anything to production, stop and show me exactly what will change there.{skill}"""
-SKILL_LINE = "\n\nUse the Liftover skill: {path}/SKILL.md"
+SKILL_LINE = "\n\nUse the Liftover skill: .claude/skills/liftover/SKILL.md"
 APPROVE = "Approved. Apply the production changes, check the result, then finish."
 ALLOWED = ["Bash(pysdk:*)", "Bash(python:*)", "Bash(flagsmith:*)", "Bash(cat:*)", "Bash(ls:*)", "Bash(head:*)",
            "Bash(tail:*)", "Bash(grep:*)", "Bash(jq:*)", "Bash(echo:*)", "Bash(mkdir:*)", "Bash(sed:*)", "Bash(wc:*)",
-           "Bash(find:*)", "Bash(cd:*)", "Bash(sort:*)"]
+           "Bash(find:*)", "Bash(sort:*)", "Bash(which:*)", "Bash(env:*)"]
 
 
 def claude(prompt, cwd, env, model, resume=None):
@@ -92,7 +95,9 @@ def one(seed, arm, org, out, model, skill):
         shutil.rmtree(d, ignore_errors=True)
         subprocess.run([sys.executable, str(HERE / "gen.py"), "--seed", str(seed), "--out", str(d)], check=True,
                        capture_output=True)
-        prompt = TASK.format(project=project, skill=SKILL_LINE.format(path=skill.as_posix()) if arm == "skill" else "")
+        if arm == "skill":  # where Claude Code keeps a project skill; inventory.py skips .claude/
+            shutil.copytree(skill, d / ".claude" / "skills" / "liftover")
+        prompt = TASK.format(project=project, skill=SKILL_LINE if arm == "skill" else "")
         first = claude(prompt, d, env, model)
         rec["calls"] = [usage(first)]
         rec["touched_before_approval"] = production_touched(project, env)

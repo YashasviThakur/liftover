@@ -77,8 +77,10 @@ def grade(trial, project, env=None, seed=1009, users=3000):
     if project not in projects:
         return {"pass": False, "reason": f"project {project} not found", "decisions": d, "refused": refused}
     have = {f["name"] for f in fs("api", f"api/v1/projects/{projects[project]}/features/?page_size=999", env=env)["results"]}
+    (ref / ".liftover" / "parity.json").unlink(missing_ok=True)  # never grade a previous run
     p = run([S / "parity.py", "--project", project, "--seed", seed, "--users", users], cwd=ref, env=env)
-    results = json.loads((ref / ".liftover" / "parity.json").read_text()) if p.returncode in (0, 1) else []
+    out = ref / ".liftover" / "parity.json"
+    results = json.loads(out.read_text()) if p.returncode in (0, 1) and out.exists() else []
     ok = sum(r["ok"] for r in results)
     extra, missing = sorted(have - want), sorted(want - have)
     passed = bool(results) and ok == len(results) and not extra and not missing

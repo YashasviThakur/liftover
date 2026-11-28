@@ -164,6 +164,7 @@ def main():
     ap.add_argument("--rehearsal", default="", metavar="ENV=CLONE",
                     help="check only ENV, reading its throwaway clone CLONE (apply.py runs this)")
     a = ap.parse_args()
+    from flagsmith.exceptions import FlagsmithFeatureDoesNotExistError  # here: the tests run without the SDK
     only, _, clone = a.rehearsal.partition("=")
     out = "rehearsal-parity" if only else "parity"  # a rehearsal never overwrites the parity the cutover reads
 
@@ -190,8 +191,10 @@ def main():
             got = fl.get_identity_flags(uid, {**traits, **{p["trait"]: trait_value(p, uid) for p in kept}})
             for k in features:
                 src = source_value(flags[k], src_env, ld if flags[k]["source"] == "launchdarkly" else un, uid, traits)
-                on = got.is_feature_enabled(k)
-                val = got.get_feature_value(k)
+                try:
+                    on, val = got.is_feature_enabled(k), got.get_feature_value(k)
+                except FlagsmithFeatureDoesNotExistError:  # missing from Flagsmith: off, as the cutover's client
+                    on, val = False, None                   # answers, so it shows as a FAIL line, not a traceback
                 kind = features[k].get("kind")
                 if kind == "multivariate":
                     dst = (on, val if on else None)
@@ -244,9 +247,8 @@ def main():
     md += ["", f"Not migrated: {', '.join(n['flag'] + ' (' + n['decision'] + ')' for n in plan['not_migrated']) or 'none'}"]
     (STATE / f"{out}.md").write_text("\n".join(md) + "\n")
     stat = [r for r in results if r["kind"] == "statistical"]
-    print(f"{len(results) - len(failed)}/{len(results)} pass ({len(results) - len(stat)} exact: same for every user; "
-          f"{len(stat)} statistical within {a.tolerance:g} pts, {sum(r['differ'] for r in stat)} sampled users switch "
-          f"bucket) -> .liftover/{out}.md")
+    print(f"{len(results) - len(failed)}/{len(results)} pass ({len(results) - len(stat)} exact, {len(stat)} statistical with "
+          f"a {a.tolerance:g}-pt tolerance; {sum(r['differ'] for r in stat)} sampled users switch bucket) -> .liftover/{out}.md")
     sys.exit(1 if failed else 0)
 
 

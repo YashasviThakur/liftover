@@ -18,7 +18,8 @@ import urllib.request
 from pathlib import Path
 
 CODE_EXT = {".py", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".go", ".rb", ".java", ".kt"}
-SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__", "dist", "build", ".liftover"}
+# .claude: a skill installed in the repo (.claude/skills/liftover) is not the app's code
+SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__", "dist", "build", ".liftover", ".claude"}
 
 # SDK calls that take a flag key as the first argument.
 SDK_CALL = re.compile(
