@@ -256,18 +256,6 @@ def plan_ld_flag(f, envs):
     return feature, states, segments, warnings
 
 
-def summarise(feature, states):
-    cells = []
-    show = lambda en, val: val if val is not None else ("on" if en else "off")
-    for s in states:
-        cells.append(f"{s['env']}: {show(s['enabled'], s.get('value'))}")
-        for o in s.get("segment_overrides", []):
-            cells[-1] += f", {show(o['enabled'], o['value'])} for {o['segment']}"
-        if s.get("mv_pcts"):
-            cells[-1] += " [" + "/".join(f"{k} {v:g}" for k, v in s["mv_pcts"].items()) + "]"
-    return f"{feature['name']} | {feature['type']} | " + " | ".join(cells)
-
-
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--inventory", type=Path, default=Path(".liftover/inventory.json"))
@@ -334,10 +322,8 @@ def main():
     a.out.write_text(json.dumps(plan, indent=2))
     print(f"{len(plan['features'])} features, {len(plan['segments'])} segments, "
           f"{len(plan['not_migrated'])} not migrated -> {a.out}")
-    for feature in plan["features"]:
-        print(summarise(feature, [s for s in plan["states"] if s["feature"] == feature["name"]]))
-    for n in plan["not_migrated"]:
-        print(f"{n['flag']} | {n['decision']}")
+    if plan["not_migrated"]:  # what each feature gets is in apply.py's dry run: not repeated here
+        print("not migrated: " + ", ".join(f"{n['flag']} ({n['decision']})" for n in plan["not_migrated"]))
     for key, ws in plan["warnings"].items():
         for w in ws:
             print(f"warning {key}: {w}")

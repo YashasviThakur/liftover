@@ -234,14 +234,19 @@ def main():
                     f"Flagsmith {on(r['flagsmith_share'])}; "
                     f"{r['differ']} users switch")
         md.append(f"| {r['flag']} | {r['env']} | {r['kind']} | {line} |")
-        print(f"{'PASS' if r['ok'] else 'FAIL'} {r['flag']} {r['env']} {r['kind']}: {line.replace('**', '')}")
+        if r["ok"]:
+            continue  # passes are counted on the last line and listed in the .md table
+        print(f"FAIL {r['flag']} {r['env']} {r['kind']}: {line.replace('**', '')}")
         for ex in r.get("examples", []):
             print(f"     e.g. {ex['user']} {ex['traits']}: source {ex['source']} flagsmith {ex['flagsmith']}")
         if r.get("why"):
             print(f"     why: {r['why']}")
     md += ["", f"Not migrated: {', '.join(n['flag'] + ' (' + n['decision'] + ')' for n in plan['not_migrated']) or 'none'}"]
     (STATE / f"{out}.md").write_text("\n".join(md) + "\n")
-    print(f"{len(results) - len(failed)}/{len(results)} pass -> .liftover/{out}.md")
+    stat = [r for r in results if r["kind"] == "statistical"]
+    print(f"{len(results) - len(failed)}/{len(results)} pass ({len(results) - len(stat)} exact: same for every user; "
+          f"{len(stat)} statistical within {a.tolerance:g} pts, {sum(r['differ'] for r in stat)} sampled users switch "
+          f"bucket) -> .liftover/{out}.md")
     sys.exit(1 if failed else 0)
 
 

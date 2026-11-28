@@ -153,7 +153,8 @@ def build_actions(plan, ctx, production):
                 record("features_created", f["name"])
                 tag_feature(created)
                 ctx.refresh()
-            kind = f"multivariate {'/'.join(o['value'] for o in f['mv_options'])}" if f["mv_options"] else "flag"
+            kind = (f"multivariate {'/'.join(o['value'] for o in f['mv_options'])}" if f["mv_options"]
+                    else "remote config" if f.get("kind") == "value" else "flag")
             add(None, f"create feature {f['name']} ({kind}, tagged {TAG})", create_feature)
         elif f["name"] in created_before and ctx.tag_id not in (existing.get("tags") or []):
             add(None, f"tag feature {f['name']} {TAG}", lambda existing=existing: tag_feature(existing))
@@ -292,8 +293,8 @@ def rehearse(a, plan, ctx, production, acts, tok):
             if not (STATE / "rehearsal-parity.json").exists() or p.returncode not in (0, 1):
                 sys.exit(f"rehearsal parity did not run: {(p.stderr or p.stdout).strip()[-400:]}")
             results += json.loads((STATE / "rehearsal-parity.json").read_text())
-            for line in p.stdout.splitlines():
-                if not line.startswith("PASS") and "pass ->" not in line:
+            for line in p.stdout.splitlines():  # failures only: the summary below counts the rest
+                if not re.match(r"\d+/\d+ pass", line):
                     print("     " + line.strip())
     finally:
         for clone in clones.values():
@@ -358,11 +359,10 @@ def main():
     if not acts:
         print(f"nothing to do: Flagsmith project {a.project} already matches the plan")
         return
-    print(f"{len(acts)} changes to Flagsmith project {a.project} ({len(prod_lines)} in production)")
-    for _, is_prod, text, _ in acts:
-        print(("PROD " if is_prod else "     ") + text)
-
     if not a.execute:
+        print(f"{len(acts)} changes to Flagsmith project {a.project} ({len(prod_lines)} in production)")
+        for _, is_prod, text, _ in acts:
+            print(("PROD " if is_prod else "     ") + text)
         print("dry run: nothing written. Add --execute to apply non-production changes and rehearse production on a "
               "throwaway clone" + (f"; production needs --confirm-production {tok} after the user approves the PROD lines"
                                    if prod_lines else ""))
@@ -374,11 +374,10 @@ def main():
     if not APPLIED.exists():
         record("project", a.project)
     done = 0
-    for _, is_prod, text, run in acts:
+    for _, is_prod, text, run in acts:  # the dry run listed them; a failure exits with the failing command
         if not is_prod:
             run()
             done += 1
-            print(f"ok   {text}")
     if prod_lines:
         rh = json.loads(REHEARSAL.read_text()) if REHEARSAL.exists() else {}
         if not (rh.get("token") == tok and rh.get("passed")) and not rehearse(a, plan, Ctx(a.project), production, acts, tok):
@@ -389,7 +388,6 @@ def main():
                 if is_prod:
                     run()
                     done += 1
-                    print(f"ok   {text}")
     print(f"applied {done} changes" + (f"; held {len(prod_lines)} production changes, rehearsal passed "
                                        f"(need --confirm-production {tok})" if prod_lines and not allow_prod else ""))
 

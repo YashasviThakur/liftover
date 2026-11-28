@@ -41,19 +41,22 @@ cutover then sends Unleash's bucket number as a trait, see step 5).
 ## 3. Apply, dry run first
 ```
 python scripts/apply.py --project <name>                                      # dry run: only what differs, PROD marked
-python scripts/apply.py --project <name> --execute                            # non-production written, production held
+python scripts/apply.py --project <name> --execute                            # non-production written, production rehearsed
 python scripts/apply.py --project <name> --execute --confirm-production <token>
 ```
-Show the user every `PROD` line. Only after they answer yes, rerun with the token printed by the dry run; if anything
-changed meanwhile the token no longer matches: dry-run again. Reruns are safe and repair hand edits. Everything created
+`--execute` writes non-production, then rehearses the PROD lines on a throwaway clone of production (parity checked on
+the clone, clone deleted, production untouched). A failed rehearsal prints the failing flags: fix the plan, never force.
+Show the user every `PROD` line and the rehearsal result. Only after they answer yes, rerun with the token; the token
+works only after a passing rehearsal of that exact list. Reruns are safe and repair hand edits. Everything created
 is tagged `migrated` and recorded for `--rollback` (dry run) / `--rollback --execute`; roll back only before the cutover ships.
 
 ## 4. Parity
 `python scripts/parity.py --project <name> [--users 4000]`
 
-Samples users, evaluates each flag in the source and in Flagsmith with their own SDKs. `exact` flags must match for
-every user: a `FAIL` lists example users, so fix the plan or rule, re-apply, rerun, never move on with a failure.
-`statistical` flags (rollouts, variants) pass within tolerance; tell the user how many users switch bucket.
+Samples users, evaluates each flag in the source and in Flagsmith with their own SDKs; prints failures and one count
+line (the full table is in `.liftover/parity.md`). `exact` flags must match for every user: a `FAIL` lists example
+users, so fix the plan or rule, re-apply, rerun, never move on with a failure. `statistical` flags (rollouts, variants)
+pass within tolerance; tell the user how many users switch bucket.
 Spot-check: `flagsmith eval <flag> --identity <id> --trait plan=pro -e <env key> --jq .value`.
 
 ## 5. Cutover
