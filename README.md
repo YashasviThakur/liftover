@@ -1,3 +1,5 @@
+![Liftover: move your feature flags to Flagsmith and prove nothing changed for your users](docs/banner.png)
+
 # Liftover
 
 An agent skill that moves a codebase's feature flags to Flagsmith from LaunchDarkly, Unleash or homegrown environment variables, and proves nothing changed for your users.
