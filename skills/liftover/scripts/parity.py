@@ -161,7 +161,11 @@ def main():
     ap.add_argument("--users", type=int, default=4000)
     ap.add_argument("--seed", type=int, default=7)
     ap.add_argument("--tolerance", type=float, default=4.0, help="percentage points, for hashed flags")
+    ap.add_argument("--rehearsal", default="", metavar="ENV=CLONE",
+                    help="check only ENV, reading its throwaway clone CLONE (apply.py runs this)")
     a = ap.parse_args()
+    only, _, clone = a.rehearsal.partition("=")
+    out = "rehearsal-parity" if only else "parity"  # a rehearsal never overwrites the parity the cutover reads
 
     plan = json.loads(a.plan.read_text())
     flags = json.loads(Path(plan["inventory"]).read_text())["flags"]
@@ -171,6 +175,8 @@ def main():
     kept_flags = {p["flag"] for p in kept}
     results, tmp = [], Path(tempfile.mkdtemp(dir=STATE))
     for src_env, fs_env in plan["env_map"].items():
+        if only and fs_env != only:
+            continue
         needs_unleash = any(flags[k]["source"] == "unleash" for k in features)
         un = unleash_client(src_env, tmp) if needs_unleash else None
         ld_files = {flags[k]["environments"][src_env]["ld_file"] for k in features
@@ -178,7 +184,7 @@ def main():
         lds = {path: LaunchDarkly(path) for path in ld_files}
         ld = {k: lds[flags[k]["environments"][src_env]["ld_file"]] for k in features
               if flags[k]["source"] == "launchdarkly" and src_env in flags[k]["environments"]}
-        fl = flagsmith_client(a.project, fs_env, tmp)
+        fl = flagsmith_client(a.project, clone or fs_env, tmp)
         rows = {k: [] for k in features}
         for uid, traits in users:
             got = fl.get_identity_flags(uid, {**traits, **{p["trait"]: trait_value(p, uid) for p in kept}})
@@ -214,7 +220,7 @@ def main():
                     res["why"] = explain(flags[k], src_env, plan, fs_env, differ[0][1])
             results.append(res)
 
-    (STATE / "parity.json").write_text(json.dumps(results, indent=2))
+    (STATE / f"{out}.json").write_text(json.dumps(results, indent=2))
     failed = [r for r in results if not r["ok"]]
     md = [f"### Parity check: {a.users} sampled users per environment, both sides evaluated by their own SDK", "",
           "| flag | environment | check | result |", "|---|---|---|---|"]
@@ -234,8 +240,8 @@ def main():
         if r.get("why"):
             print(f"     why: {r['why']}")
     md += ["", f"Not migrated: {', '.join(n['flag'] + ' (' + n['decision'] + ')' for n in plan['not_migrated']) or 'none'}"]
-    (STATE / "parity.md").write_text("\n".join(md) + "\n")
-    print(f"{len(results) - len(failed)}/{len(results)} pass -> .liftover/parity.md")
+    (STATE / f"{out}.md").write_text("\n".join(md) + "\n")
+    print(f"{len(results) - len(failed)}/{len(results)} pass -> .liftover/{out}.md")
     sys.exit(1 if failed else 0)
 
 

@@ -1,10 +1,13 @@
 """Liftover step 3: apply .liftover/plan.json to Flagsmith through the Flagsmith CLI.
 
   python apply.py --project NAME                                # dry run: print the change list, write nothing
-  python apply.py --project NAME --execute                      # apply non-production changes
+  python apply.py --project NAME --execute                      # apply non-production, then rehearse production
   python apply.py --project NAME --execute --confirm-production TOKEN   # also production (TOKEN from the dry run)
   python apply.py --rollback [--execute]                        # undo what liftover created
 
+Rehearsal: before production is touched, the PROD lines run on a throwaway clone of each production environment and
+parity.py checks that clone; the clone is then deleted. --confirm-production only works after a passing rehearsal of
+that exact change list (.liftover/rehearsal.json).
 Idempotent: reads what exists first and only lists what differs, so a rerun after a failure picks up where it stopped.
 Everything created is recorded in .liftover/applied.json (for --rollback) and features get the tag "migrated".
 An environment counts as production when its name contains "prod" or it is listed in --production-envs.
@@ -14,6 +17,7 @@ import argparse
 import hashlib
 import json
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -21,7 +25,9 @@ from cli import fs
 
 STATE = Path(".liftover")
 APPLIED = STATE / "applied.json"
+REHEARSAL = STATE / "rehearsal.json"
 TAG = "migrated"
+CLONE_PREFIX = "liftover-rehearsal-"
 
 
 def norm_rule(r):
@@ -70,7 +76,7 @@ class Ctx:
         return fs("flag", "get", feature, "-p", self.pid, env_key=self.envs[env]["api_key"], check=False)
 
     def overrides(self, feature, env):
-        """{segment name: (priority, enabled, value)}; the CLI only reports how many overrides there are."""
+        """{segment name: (priority, enabled, value, no variant weights)}; the CLI only reports how many overrides there are."""
         q = f"environment={self.envs[env]['id']}&feature={self.features[feature]['id']}"
         segs = {s["id"]: s for s in fs("api", f"api/v1/features/feature-segments/?{q}")["results"]}
         out = {}
@@ -79,8 +85,23 @@ class Ctx:
             if fsg:
                 v = st["feature_state_value"] or {}
                 val = next((v[k] for k in ("string_value", "integer_value", "boolean_value") if v.get(k) is not None), None)
-                out[fsg["segment_name"]] = (fsg["priority"], st["enabled"], None if val is None else str(val))
+                no_weights = all(m["percentage_allocation"] == 0 for m in st.get("multivariate_feature_state_values") or [])
+                out[fsg["segment_name"]] = (fsg["priority"], st["enabled"], None if val is None else str(val), no_weights)
         return out
+
+
+class CloneCtx(Ctx):
+    """A Ctx whose production environments resolve to their throwaway clones, also after every refresh, so a
+    rehearsal can never write to the real environment."""
+
+    def __init__(self, project, clones):
+        self.clones = clones
+        super().__init__(project)
+
+    def refresh(self):
+        super().refresh()
+        for env, clone in self.clones.items():
+            self.envs[env] = self.envs[clone]
 
 
 def build_actions(plan, ctx, production):
@@ -184,7 +205,7 @@ def build_actions(plan, ctx, production):
             add(env, f"{name} in {env}: default " + ", ".join(desc), set_state)
         have = ctx.overrides(name, env) if name in ctx.features and env in ctx.envs else {}
         for ov in st.get("segment_overrides", []):
-            want = (ov["priority"], ov["enabled"], None if ov["value"] is None else str(ov["value"]))
+            want = (ov["priority"], ov["enabled"], None if ov["value"] is None else str(ov["value"]), True)
             if have.get(ov["segment"]) != want:
                 def set_override(name=name, env=env, ov=ov):
                     args = ["--enable" if ov["enabled"] else "--disable", "--priority", ov["priority"]]
@@ -192,20 +213,100 @@ def build_actions(plan, ctx, production):
                         args += ["--value", ov["value"], "--type", "string"]
                     fs("flag", "update", name, "-p", ctx.pid, "--segment", ov["segment"], *args, "--yes",
                        env_key=ctx.envs[env]["api_key"])
+                    if ov["value"] is not None and next(x for x in plan["features"] if x["name"] == name)["mv_options"]:
+                        pin_override(ctx, name, env, ov)
                 served = ov["value"] if ov["value"] is not None else ("on" if ov["enabled"] else "off")
                 add(env, f"{name} in {env}: {served} for segment {ov['segment']} (priority {ov['priority']})",
                     set_override)
     return acts
 
 
+def pin_override(ctx, name, env, ov):
+    """A segment override on a multivariate feature copies the default's variant weights when it is created, so with a
+    weighted default it would still pick a variant by chance. Set its value and zero its weights: it serves exactly that."""
+    envid, fid = ctx.envs[env]["id"], ctx.features[name]["id"]
+    fsg = next(s for s in fs("api", f"api/v1/features/feature-segments/?environment={envid}&feature={fid}")["results"]
+               if s["segment_name"] == ov["segment"])
+    # Not environments/<key>/featurestates/?feature_segment=...: that ignores the filter and returns the default state.
+    st = next(s for s in fs("api", f"api/v1/features/featurestates/?environment={envid}&feature={fid}")["results"]
+              if s.get("feature_segment") == fsg["id"])
+    # environment, feature and feature_segment are required on PATCH too: without them the API answers 500 (KeyError).
+    body = {"environment": envid, "feature": fid, "feature_segment": fsg["id"], "enabled": ov["enabled"],
+            "feature_state_value": {"type": "unicode", "string_value": str(ov["value"])},
+            "multivariate_feature_state_values": [{"multivariate_feature_option": m["multivariate_feature_option"],
+                                                   "percentage_allocation": 0}
+                                                  for m in st["multivariate_feature_state_values"]]}
+    fs("api", f"api/v1/features/featurestates/{st['id']}/", "-X", "PATCH",
+       "--input", tmp_json(f"pin-{name}-{ov['segment']}.json", body)[1:])
+
+
 def describe_rules(root):
     def cond(c):
         return f"{c['property'].replace('$.identity.identifier', 'user').replace('$.identity.key', 'user')} {c['operator']} {c['value']}"
-    return " OR ".join("(" + " AND ".join(cond(c) for c in r["conditions"]) + ")" for r in root["rules"])
+    # the root's type joins the children: ALL there is the importer bug #8721 shape, so the approved line must say AND
+    return (" AND " if root.get("type") == "ALL" else " OR ").join(
+        "(" + " AND ".join(cond(c) for c in r["conditions"]) + ")" for r in root["rules"])
 
 
 def token(lines):
     return hashlib.sha256("\n".join(lines).encode()).hexdigest()[:8]
+
+
+def rehearse(a, plan, ctx, production, acts, tok):
+    """Run the PROD lines on a throwaway clone of each production environment, check parity on the clone, delete it.
+    Segments are shared by every environment, so a rehearsal creates or changes renamed copies, never the real ones.
+    -> True when every flag passed on every clone."""
+    clones = {env: f"{CLONE_PREFIX}{tok}-{env}" for env in sorted({env for env, is_prod, _, _ in acts if is_prod})}
+    for name in ctx.envs:  # a rehearsal killed half-way leaves its clone behind
+        if name.startswith(CLONE_PREFIX):
+            fs("environment", "delete", name, "-p", ctx.pid, "--yes", check=False)
+    differs = lambda s: s["name"] not in ctx.segments or (
+        [norm_rule(r) for r in ctx.segments[s["name"]]["rules"]] != [norm_rule(r) for r in s["rules"]])
+    changed = {s["name"]: s for s in plan["segments"] if s["env"] in clones and differs(s)}
+    copy = {n: f"{n}_rehearsal_{tok}" for n in changed}
+    rplan = json.loads(json.dumps(plan))
+    for s in rplan["segments"]:
+        s["name"] = copy.get(s["name"], s["name"])
+    for st in rplan["states"]:
+        for ov in st.get("segment_overrides", []):
+            ov["segment"] = copy.get(ov["segment"], ov["segment"])
+    results = []
+    try:
+        for env, clone in clones.items():
+            fs("environment", "clone", env, clone, "-p", ctx.pid)
+        cctx = CloneCtx(a.project, clones)
+        for name, s in changed.items():  # an edited segment's override was cloned too: its renamed copy replaces it
+            if name in ctx.segments:
+                q = f"environment={cctx.envs[s['env']]['id']}&feature={cctx.features[s['flag']]['id']}"
+                for fsg in fs("api", f"api/v1/features/feature-segments/?{q}")["results"]:
+                    if fsg["segment_name"] == name:
+                        fs("api", f"api/v1/features/feature-segments/{fsg['id']}/", "-X", "DELETE")
+        for _, is_prod, _, run in build_actions(rplan, cctx, production):
+            if is_prod:  # the caller has already applied everything else
+                run()
+        for env, clone in clones.items():
+            (STATE / "rehearsal-parity.json").unlink(missing_ok=True)
+            p = subprocess.run([sys.executable, str(Path(__file__).with_name("parity.py")), "--project", a.project,
+                                "--plan", str(a.plan), "--rehearsal", f"{env}={clone}"],
+                               capture_output=True, text=True, encoding="utf-8")
+            if not (STATE / "rehearsal-parity.json").exists() or p.returncode not in (0, 1):
+                sys.exit(f"rehearsal parity did not run: {(p.stderr or p.stdout).strip()[-400:]}")
+            results += json.loads((STATE / "rehearsal-parity.json").read_text())
+            for line in p.stdout.splitlines():
+                if not line.startswith("PASS") and "pass ->" not in line:
+                    print("     " + line.strip())
+    finally:
+        for clone in clones.values():
+            fs("environment", "delete", clone, "-p", ctx.pid, "--yes", check=False)
+        for name in copy.values():
+            fs("segment", "delete", name, "-p", ctx.pid, "--yes", check=False)
+    ok = sum(r["ok"] for r in results)
+    passed = bool(results) and ok == len(results)
+    REHEARSAL.write_text(json.dumps({"token": tok, "passed": passed, "parity": f"{ok}/{len(results)}",
+                                     "clones": list(clones.values())}, indent=2))
+    print(f"rehearsal on throwaway clone{'s' if len(clones) > 1 else ''} {', '.join(clones.values())}: "
+          f"{len(results) and ok}/{len(results)} flags pass parity; clone deleted, production untouched")
+    return passed
 
 
 def rollback(execute):
@@ -262,8 +363,9 @@ def main():
         print(("PROD " if is_prod else "     ") + text)
 
     if not a.execute:
-        print("dry run: nothing written. Add --execute to apply non-production changes"
-              + (f"; production needs --confirm-production {tok} after the user approves the PROD lines" if prod_lines else ""))
+        print("dry run: nothing written. Add --execute to apply non-production changes and rehearse production on a "
+              "throwaway clone" + (f"; production needs --confirm-production {tok} after the user approves the PROD lines"
+                                   if prod_lines else ""))
         return
     allow_prod = bool(prod_lines) and a.confirm_production == tok
     if prod_lines and a.confirm_production and not allow_prod:
@@ -271,15 +373,25 @@ def main():
     APPLIED.parent.mkdir(parents=True, exist_ok=True)
     if not APPLIED.exists():
         record("project", a.project)
-    done = held = 0
-    for env, is_prod, text, run in acts:
-        if is_prod and not allow_prod:
-            held += 1
-            continue
-        run()
-        done += 1
-        print(f"ok   {text}")
-    print(f"applied {done} changes" + (f"; held {held} production changes (need --confirm-production {tok})" if held else ""))
+    done = 0
+    for _, is_prod, text, run in acts:
+        if not is_prod:
+            run()
+            done += 1
+            print(f"ok   {text}")
+    if prod_lines:
+        rh = json.loads(REHEARSAL.read_text()) if REHEARSAL.exists() else {}
+        if not (rh.get("token") == tok and rh.get("passed")) and not rehearse(a, plan, Ctx(a.project), production, acts, tok):
+            sys.exit(f"applied {done} changes; production NOT touched: the rehearsal failed. Fix the plan, rerun plan.py "
+                     "and apply.py --execute")
+        if allow_prod:
+            for _, is_prod, text, run in acts:
+                if is_prod:
+                    run()
+                    done += 1
+                    print(f"ok   {text}")
+    print(f"applied {done} changes" + (f"; held {len(prod_lines)} production changes, rehearsal passed "
+                                       f"(need --confirm-production {tok})" if prod_lines and not allow_prod else ""))
 
 
 if __name__ == "__main__":

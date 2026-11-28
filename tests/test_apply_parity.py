@@ -28,6 +28,22 @@ class Apply(unittest.TestCase):
 
     def test_describe(self):
         self.assertEqual(describe_rules(PLANNED), "(plan IN pro AND user IN vip-1)")
+        two = {**PLANNED, "rules": PLANNED["rules"] * 2}
+        self.assertIn(") OR (", describe_rules(two))
+        self.assertIn(") AND (", describe_rules({**two, "type": "ALL"}))  # the line the user approves shows the AND
+
+    def test_rehearsal_context_never_resolves_to_the_real_environment(self):
+        import apply
+        envs = [{"name": "production", "id": 1, "api_key": "real"}, {"name": "clone", "id": 2, "api_key": "throwaway"}]
+        orig = apply.fs
+        apply.fs = lambda *a, **k: ([{"name": "p", "id": 7}] if a[:2] == ("project", "list") else
+                                    envs if a[0] == "environment" else {"results": []})
+        try:
+            ctx = apply.CloneCtx("p", {"production": "clone"})
+            ctx.refresh()  # build_actions refreshes after every create: the mapping must survive it
+            self.assertEqual(ctx.envs["production"]["api_key"], "throwaway")
+        finally:
+            apply.fs = orig
 
 
 class Parity(unittest.TestCase):

@@ -23,14 +23,14 @@ def binary():
 BIN = None
 
 
-def fs(*args, env_key=None, check=True):
-    """flagsmith <args> --json --no-input; returns parsed JSON (or None for empty output)."""
+def fs(*args, env_key=None, check=True, env=None):
+    """flagsmith <args> --json --no-input; returns parsed JSON (or None for empty output). env: the process environment."""
     global BIN
     BIN = BIN or binary()
     cmd = [BIN, *map(str, args), "--json", "--no-input"]
     if env_key:
         cmd += ["-e", env_key]
-    p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8")
+    p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", env=env)
     if p.returncode != 0:
         if not check:
             return None

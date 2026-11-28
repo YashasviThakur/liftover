@@ -317,6 +317,11 @@ def main():
             s["env"] = env_map.get(s["env"], s["env"])
         for s in segments:
             s["env"] = env_map.get(s["env"], s["env"])
+        if feature["mv_options"]:
+            # Variant weights are per environment and a new feature starts with one environment's weights everywhere:
+            # an environment that serves one fixed value needs explicit zeros, or it still splits users by chance.
+            for s in states:
+                s.setdefault("mv_pcts", {o["value"]: 0.0 for o in feature["mv_options"]})
         feature["source"] = f["source"]
         plan["features"].append(feature)
         plan["states"] += [{"feature": key, **s} for s in states]
