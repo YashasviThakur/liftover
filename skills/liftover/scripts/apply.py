@@ -17,6 +17,7 @@ import argparse
 import hashlib
 import json
 import re
+import importlib.util
 import subprocess
 import sys
 from pathlib import Path
@@ -333,6 +334,17 @@ def rollback(execute):
         print("dry run: add --execute to roll back")
 
 
+SDKS = {"flagsmith": "flagsmith", "launchdarkly": "ldclient", "unleash": "UnleashClient"}
+PIP = {"flagsmith": "flagsmith", "ldclient": "launchdarkly-server-sdk", "UnleashClient": "UnleashClient"}
+
+
+def missing_sdks(plan):
+    """SDK modules the rehearsal's parity check needs that this Python cannot import."""
+    sources = {f["source"] for f in json.loads(Path(plan["inventory"]).read_text())["flags"].values()}
+    mods = ["flagsmith"] + [m for s, m in SDKS.items() if s in sources and s != "flagsmith"]
+    return [m for m in mods if importlib.util.find_spec(m) is None]
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--plan", type=Path, default=STATE / "plan.json")
@@ -371,6 +383,12 @@ def main():
     allow_prod = bool(prod_lines) and a.confirm_production == tok
     if prod_lines and a.confirm_production and not allow_prod:
         sys.exit("--confirm-production does not match this change list (it changed since the dry run): dry-run again")
+    rh = json.loads(REHEARSAL.read_text()) if REHEARSAL.exists() else {}
+    rehearsed = rh.get("token") == tok and rh.get("passed")
+    if prod_lines and not rehearsed and (miss := missing_sdks(plan)):  # fail before writing, not mid-way
+        sys.exit(f"nothing written: the rehearsal checks production with each vendor's SDK and this Python "
+                 f"({sys.executable}) lacks {', '.join(miss)}. Rerun this same command with the Python that has "
+                 f"them (pip install {' '.join(PIP[m] for m in miss)}).")
     APPLIED.parent.mkdir(parents=True, exist_ok=True)
     if not APPLIED.exists():
         record("project", a.project)
@@ -380,8 +398,7 @@ def main():
             run()
             done += 1
     if prod_lines:
-        rh = json.loads(REHEARSAL.read_text()) if REHEARSAL.exists() else {}
-        if not (rh.get("token") == tok and rh.get("passed")) and not rehearse(a, plan, Ctx(a.project), production, acts, tok):
+        if not rehearsed and not rehearse(a, plan, Ctx(a.project), production, acts, tok):
             sys.exit(f"applied {done} changes; production NOT touched: the rehearsal failed. Fix the plan, rerun plan.py "
                      "and apply.py --execute")
         if allow_prod:

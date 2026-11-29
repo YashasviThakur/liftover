@@ -19,6 +19,16 @@ class InventoryCodeScan(unittest.TestCase):
         self.assertFalse(refs["FEATURE_A"][0].split(": ", 1)[1].startswith(" "))
         self.assertTrue(refs["FEATURE_B"][0].split(": ", 1)[1].startswith(" "))
 
+    def test_reads_the_env_file_of_every_source_environment(self):
+        """Agents passed only .env.production and development's env flags migrated as off."""
+        sys.path.insert(0, str(SCRIPT.parent))
+        from inventory import env_files_for
+        with tempfile.TemporaryDirectory() as d:
+            for n in (".env.development", ".env.production", ".env.local"):
+                (Path(d) / n).write_text("FEATURE_A=true" + chr(10))
+            found = env_files_for(Path(d), [".env.production"], {"development", "production", "staging"})
+        self.assertEqual(found, [".env.development"])  # not .env.local (no such environment), not a missing staging
+
     def test_finds_sdk_env_missing_and_config(self):
         with tempfile.TemporaryDirectory() as d:
             repo = Path(d)

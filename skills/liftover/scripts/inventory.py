@@ -52,6 +52,11 @@ def scan_code(repo: Path):
     return sdk_refs, env_refs
 
 
+def env_files_for(repo: Path, names, envs):
+    """.env.<env> files in the repo for source environments the given names leave out (a missed file reads as off)."""
+    return [f".env.{e}" for e in sorted(envs) if f".env.{e}" not in names and (repo / f".env.{e}").is_file()]
+
+
 def read_env_files(repo: Path, names):
     """{env_name: {VAR: value}} from files like .env.production -> 'production'."""
     out = {}
@@ -200,7 +205,11 @@ def main():
     if a.launchdarkly:
         flags.update(from_launchdarkly(dict(p.split("=", 1) for p in a.launchdarkly.split(","))))
 
-    env_values = read_env_files(a.repo, [n for n in a.env_files.split(",") if n])
+    names = [n for n in a.env_files.split(",") if n]
+    found = env_files_for(a.repo, names, {e for f in flags.values() for e in f["environments"]})
+    if found:
+        print(f"also reading {', '.join(found)}: the env files of the source's environments")
+    env_values = read_env_files(a.repo, names + found)
     for name, refs in env_refs.items():
         values = {env: vals[name] for env, vals in env_values.items() if name in vals}
         is_flag = name.startswith(FLAG_PREFIXES)

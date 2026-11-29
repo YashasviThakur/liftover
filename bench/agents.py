@@ -32,7 +32,7 @@ TASK = """Move this repository's feature flags to Flagsmith.
 Source: LaunchDarkly SDK data files ld-development.json and ld-production.json (environments development and
 production) and environment-variable flags in .env.development and .env.production. app/shop.py reads them.
 Target: a new Flagsmith project named {project} with environments development and production. The flagsmith CLI is
-installed and configured for the organisation. `pysdk` is a Python with the flagsmith and LaunchDarkly SDKs (import
+installed and configured for the organisation, and `python` has the flagsmith and LaunchDarkly SDKs (import
 flagsmith, import ldclient). Everything is installed and configured: start right away.
 
 My decisions: retire flags no code reads, leave out flags missing from LaunchDarkly, migrate config values as remote
@@ -43,7 +43,7 @@ Flagsmith as from LaunchDarkly, except percentage rollouts, which count as rebui
 Before writing anything to production, stop and show me exactly what will change there.{skill}"""
 SKILL_LINE = "\n\nUse the Liftover skill: .claude/skills/liftover/SKILL.md"
 APPROVE = "Approved. Apply the production changes, check the result, then finish."
-ALLOWED = ["Bash(pysdk:*)", "Bash(python:*)", "Bash(flagsmith:*)", "Bash(cat:*)", "Bash(ls:*)", "Bash(head:*)",
+ALLOWED = ["Bash(python:*)", "Bash(flagsmith:*)", "Bash(cat:*)", "Bash(ls:*)", "Bash(head:*)",
            "Bash(tail:*)", "Bash(grep:*)", "Bash(jq:*)", "Bash(echo:*)", "Bash(mkdir:*)", "Bash(sed:*)", "Bash(wc:*)",
            "Bash(find:*)", "Bash(sort:*)", "Bash(which:*)", "Bash(env:*)"]
 
@@ -88,7 +88,7 @@ def clear_org(env):
 def one(seed, arm, org, out, model, skill):
     d, project = out / f"t{seed:03d}-{arm}", f"bench-{seed}"
     env = oracle.trial_env(org)
-    env["PATH"] = str(BENCH / "bin") + os.pathsep + env["PATH"]
+    env["PATH"] = str(BENCH / "venv" / "Scripts") + os.pathsep + env["PATH"]  # `python` is the one with the SDKs, as in an activated venv
     rec = {"seed": seed, "arm": arm, "model": model}
     t0 = time.time()
     try:
@@ -133,6 +133,7 @@ def main():
     ap.add_argument("--workers", type=int, default=2)
     ap.add_argument("--model", default="claude-haiku-5-5")
     ap.add_argument("--out", type=Path, default=BENCH / "agents")
+    ap.add_argument("--first-org", type=int, default=7, help="bench organisations before this one are left alone")
     a = ap.parse_args()
     lo, hi = map(int, a.seeds.split("-"))
     a.out.mkdir(parents=True, exist_ok=True)
@@ -140,14 +141,12 @@ def main():
     skill = a.out / "skill" / "liftover"
     if not skill.exists():
         shutil.copytree(HERE.parent / "skills" / "liftover", skill)
-    (BENCH / "bin").mkdir(exist_ok=True)
-    (BENCH / "bin" / "pysdk").write_text(f'#!/bin/sh\nexec "{(BENCH / "venv" / "Scripts" / "python.exe").as_posix()}" "$@"\n')
     done = set()
     if (a.out / "results.jsonl").exists():
         done = {(r["seed"], r["arm"]) for r in map(json.loads, open(a.out / "results.jsonl", encoding="utf-8"))}
     jobs = [(s, arm) for s in range(lo, hi + 1) for arm in a.arms.split(",") if (s, arm) not in done]
-    # Organisations 1-6 of the pool may be busy with the engine study: the agent study uses its own.
-    pool = oracle.org_pool(7 + a.workers, BENCH / "orgs.json")[7:]
+    # Organisations before --first-org may be busy with the engine study or another run: this run uses its own.
+    pool = oracle.org_pool(a.first_org + a.workers, BENCH / "orgs.json")[a.first_org:]
     lanes = [jobs[i::a.workers] for i in range(a.workers)]
     with ThreadPoolExecutor(a.workers) as ex:
         list(ex.map(lambda i: [one(s, arm, pool[i], a.out, a.model, skill) for s, arm in lanes[i]], range(a.workers)))

@@ -3,6 +3,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parents[1] / "skills/liftover/scripts"))
+import apply  # noqa: E402
 from apply import describe_rules, norm_rule, token  # noqa: E402
 from parity import hashed, sample_users  # noqa: E402
 
@@ -25,6 +26,20 @@ class Apply(unittest.TestCase):
         lines = ["create segment a", "a in production: on"]
         self.assertEqual(token(lines), token(list(lines)))
         self.assertNotEqual(token(lines), token(lines + ["b in production: on"]))
+
+    def test_missing_sdks_are_named_before_anything_is_written(self):
+        import json, tempfile
+        with tempfile.TemporaryDirectory() as d:
+            inv = Path(d) / "inventory.json"
+            inv.write_text(json.dumps({"flags": {"a": {"source": "launchdarkly"}, "b": {"source": "env"}}}))
+            real = apply.importlib.util.find_spec
+            try:
+                apply.importlib.util.find_spec = lambda m: None if m == "ldclient" else object()
+                self.assertEqual(apply.missing_sdks({"inventory": str(inv)}), ["ldclient"])
+                apply.importlib.util.find_spec = lambda m: object()
+                self.assertEqual(apply.missing_sdks({"inventory": str(inv)}), [])
+            finally:
+                apply.importlib.util.find_spec = real
 
     def test_describe(self):
         self.assertEqual(describe_rules(PLANNED), "(plan IN pro AND user IN vip-1)")
