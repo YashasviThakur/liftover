@@ -21,7 +21,7 @@ Ask your agent *"move us to Flagsmith"*. Liftover then:
 | Criterion | Evidence |
 |---|---|
 | Completes the whole job | Five steps from the source system to a PR whose body is the parity report: inventory (flags the code reads, dead flags, flags missing from the source), plan, apply with rollback, parity, cutover. Nothing else here migrates from a real LaunchDarkly or Unleash export, or the code's own env vars ("Move us to Flagsmith" on the event page). |
-| Token efficiency | Controlled study on Claude Haiku 5.5 ([below](#controlled-studies)): the same 60 generated migrations with and without the skill, **108k input tokens per job against 1.76M (16x fewer)**, 12 turns against 65, and 59/60 passing against 14/60. Skill file about 1.3k tokens; every script prints one line per flag. Measured on the same task and shop (below): **85,613 tokens, 9 tool calls** with the skill against **123,825 and 19 calls** without. These are full-run totals from the harness, not just the skill file, so they are larger than counts that cover only instructions and output. |
+| Token efficiency | Controlled study on Claude Haiku 5.5 ([below](#controlled-studies)): the same 60 generated migrations with and without the skill, **108k input tokens per job against 1.76M (16x fewer)**, 12 turns against 65, and 59/60 passing against 14/60. **The recorded demo run** ([below](#the-recorded-demo-run)): 883k input tokens, 95% of them cache reads (41k new), 15k output, 29 requests, including the injected-bug demo and the code cutover; 164k of it took the migration up to the approval prompt. Skill file about 1.3k tokens; every script prints one line per flag. Measured on the same task and shop (below): **85,613 tokens, 9 tool calls** with the skill against **123,825 and 19 calls** without. These are full-run totals from the harness, not just the skill file, so they are larger than counts that cover only instructions and output. |
 | Creative use of the CLI | `flagsmith environment document` feeds the Flagsmith SDK offline, so parity needs no live evaluation traffic; `flagsmith api` is the escape hatch for what the CLI lacks (feature-segments, pinning override values); `feature`, `segment`, `flag update` and `project` do the rest, all with `--json` and `--no-input`. |
 | Safety around production | Dry run first, with production lines marked `PROD`; before production is touched, those lines run on a **throwaway clone of production** and parity is checked there (the clone is then deleted); production is written only with `--confirm-production <token>` for exactly that list, and the token only works after a passing rehearsal; reruns are idempotent and repair drift; everything created is tagged `migrated` and `--rollback` removes it; the cutover check refuses to produce a PR while parity is missing or failing; unmappable rules (LaunchDarkly prerequisites, date rules, Unleash segments) are refused and reported, never guessed; flag data is treated as data, not instructions. |
 
@@ -176,6 +176,22 @@ is on the fixed version.
 **Limits of the studies:** one author wrote the generator, the grader and the skill. Haiku only, one simulated
 approval. Generated jobs are LaunchDarkly + env vars; Unleash is covered by the demo and the tests, not the study.
 Parity is sampled, and rollouts pass within a tolerance.
+
+### The recorded demo run
+
+The run in the demo video: Claude Code with the skill, Claude Haiku 5.5, a one-line system prompt and the Bash, Read,
+Edit and Write tools (the study's setup), migrating the Unleash + env-var shop in `demo-app/`. Summed from the session
+log, input counting new tokens, cache writes and cache reads:
+
+| Part of the run | Input tokens | Requests |
+|---|---|---|
+| Inventory, plan, dry run, rehearsal, up to the approval prompt | 164k | 8 |
+| The injected importer-bug demo (an extra for the video) | 137k | 5 |
+| Production write, parity, code cutover, commit | 582k | 16 |
+| **Total** | **883,018** (842,118 cache reads, 40,900 new) | **29** |
+
+Output: 14,648 tokens. Two thirds of the input is the cutover, where the agent edits the app file by file while
+re-reading its growing conversation. Letting `cutover.py` apply the listed edits itself is the next saving.
 
 ## Run the demo
 
