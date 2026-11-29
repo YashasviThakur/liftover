@@ -10,6 +10,8 @@ Ask your agent *"move us to Flagsmith"*. Liftover then:
 3. Evaluates thousands of sampled users in both systems with their own SDKs.
 4. Rewrites the flag reads and opens the PR with the parity report as its body.
 
+**Demo video (3:16):** [youtu.be/WdJm5JsUI8I](https://youtu.be/WdJm5JsUI8I), a real recorded run on Claude Haiku 5.5, including Flagsmith's importer bug caught by the rehearsal before production.
+
 ## For judges (Track 04: Flagsmith Agent Skills)
 
 **One sentence:** ask your agent "move us to Flagsmith" and Liftover does the whole job (inventory, plan, dry-run, apply, per-user parity proof, cutover PR) from LaunchDarkly, Unleash or homegrown environment-variable flags, and refuses to ship a PR while the proof fails.
