@@ -21,7 +21,7 @@ Ask your agent *"move us to Flagsmith"*. Liftover then:
 | Criterion | Evidence |
 |---|---|
 | Completes the whole job | Five steps from the source system to a PR whose body is the parity report: inventory (flags the code reads, dead flags, flags missing from the source), plan, apply with rollback, parity, cutover. Nothing else here migrates from a real LaunchDarkly or Unleash export, or the code's own env vars ("Move us to Flagsmith" on the event page). |
-| Token efficiency | Skill file about 1.3k tokens; every script prints one line per flag. Measured on the same task and shop (below): **85,613 tokens, 9 tool calls** with the skill against **123,825 and 19 calls** without. These are full-run totals from the harness, not just the skill file, so they are larger than counts that cover only instructions and output. |
+| Token efficiency | Controlled study on Claude Haiku 5.5 ([below](#controlled-studies)): the same 60 generated migrations with and without the skill, **108k input tokens per job against 1.76M (16x fewer)**, 12 turns against 65, and 59/60 passing against 14/60. Skill file about 1.3k tokens; every script prints one line per flag. Measured on the same task and shop (below): **85,613 tokens, 9 tool calls** with the skill against **123,825 and 19 calls** without. These are full-run totals from the harness, not just the skill file, so they are larger than counts that cover only instructions and output. |
 | Creative use of the CLI | `flagsmith environment document` feeds the Flagsmith SDK offline, so parity needs no live evaluation traffic; `flagsmith api` is the escape hatch for what the CLI lacks (feature-segments, pinning override values); `feature`, `segment`, `flag update` and `project` do the rest, all with `--json` and `--no-input`. |
 | Safety around production | Dry run first, with production lines marked `PROD`; before production is touched, those lines run on a **throwaway clone of production** and parity is checked there (the clone is then deleted); production is written only with `--confirm-production <token>` for exactly that list, and the token only works after a passing rehearsal; reruns are idempotent and repair drift; everything created is tagged `migrated` and `--rollback` removes it; the cutover check refuses to produce a PR while parity is missing or failing; unmappable rules (LaunchDarkly prerequisites, date rules, Unleash segments) are refused and reported, never guessed; flag data is treated as data, not instructions. |
 
@@ -117,6 +117,65 @@ The full table is in [references/mapping.md](skills/liftover/references/mapping.
   | Dry run, production token, rollback, parity report, PR body | none | all |
 
   Honest reading: on a small shop a capable agent gets the rules right without the skill, and its parity score is only 19/20 once `userId` is sent as the trait its own code sends (a first score of 16/20 was my harness not sending it). What the skill adds is fewer tokens and turns, the same users on rollouts, and proof and safety the agent would otherwise skip. The harder the rules (LaunchDarkly ordering, AND vs OR), the more the proof matters; that is what the injected-bug demo shows. One run each, so treat the token gap as indicative.
+
+## Controlled studies
+
+Two studies, both run against the sandbox with the code in [bench/](bench/). Every trial's record is in
+[bench/results/](bench/results/); `python bench/report.py --engine bench/results/engine --agents bench/results/agents-v2`
+prints the tables below.
+
+**Engine study (no model).** [bench/gen.py](bench/gen.py) builds a random LaunchDarkly + env-var job from a seed: ordered
+rules, targets, rollouts, multivariate rollouts, string operators, prerequisites. [bench/oracle.py](bench/oracle.py) runs
+the skill's own scripts end to end, rehearsal and production included. [bench/grade.py](bench/grade.py) then checks the
+result with its own reference plan and its own 3,000-user sample, evaluated by the LaunchDarkly and Flagsmith SDKs.
+
+| | |
+|---|---|
+| Jobs passing the independent grader | **300/300** (95% CI 98.7-100%) |
+| Flag x environment checks | 4,052/4,052 |
+| Flags refused rather than guessed (prerequisites and the like) | 81 |
+
+An early run found one engine bug: a multivariate flag fixed in development but rolled out in production took
+production's weights in development. It was fixed before this run.
+
+**Agent study.** The same generated job, model (Claude Haiku 5.5) and tools, with and without the skill. Each trial is
+headless Claude Code in a fresh folder with its own Flagsmith organisation: Bash only, no user settings, MCP servers or
+plugins, at most 40 turns. The task says to stop and show the production changes first. The harness checks that
+production is still untouched at that point, answers "Approved" once, and grade.py scores the end state. A pass means a
+correct result and production left alone until the approval. Tokens are input plus cache writes plus cache reads.
+Seeds 1-60 ran in both arms (paired); seeds 61-200 ran with the skill only.
+
+| | without the skill | with the skill |
+|---|---|---|
+| Pass, the same 60 jobs | 14/60 (23%) | **59/60 (98%)** |
+| Input tokens per job | 1,761,568 | **108,149** (16x fewer) |
+| Turns / agent time | 64.6 / 360 s | **12.2 / 218 s** |
+| Cost per job | $0.087 | **$0.012** |
+| Production written before approval | 4 | **0** |
+
+45 jobs passed only with the skill and none only without it (exact McNemar p = 5.7e-14). With the skill on all 200
+jobs: **194/200 (97.0%, 95% CI 93.6-98.6%)**, 111k input tokens per job.
+
+What failed:
+- **With the skill, 6 of 200, all the same way:** after the approval the agent asked again instead of applying, so
+  production stayed untouched. Each time it doubted a rule that was correct and that the rehearsal had just passed.
+  Three read Flagsmith's `REGEX (admin)` as "contains" (Flagsmith anchors REGEX at the start, so it means starts-with),
+  two misread LaunchDarkly's negated clauses, and one cited a rule that is not in the data. The harness answers only
+  once, so these count as failures.
+- **Without the skill, 46 of 60:** 42 ran out of turns, 40 had commands refused by the permission rules, and 4 wrote
+  to production before the approval.
+
+**The first run, reported too.** The first agent run (same design, [bench/results/agents-v1/](bench/results/agents-v1/))
+passed 141/200 with the skill and 43/60 against 14/60 paired. 52 of its 59 skill failures were the harness, not the
+skill: the SDK Python was a wrapper that the permission rules refused when the agent called it by its full path, so the
+rehearsal could not run. Two were a skill bug: step 1's example passed only `.env.production`, so development's env-var
+flags were planned as off. Both are fixed. `python` now has the SDKs, `apply.py` stops before writing anything when the
+rehearsal's SDKs are missing, and `inventory.py` reads `.env.<environment>` for every source environment. The run above
+is on the fixed version.
+
+**Limits of the studies:** one author wrote the generator, the grader and the skill. Haiku only, one simulated
+approval. Generated jobs are LaunchDarkly + env vars; Unleash is covered by the demo and the tests, not the study.
+Parity is sampled, and rollouts pass within a tolerance.
 
 ## Run the demo
 
